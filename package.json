@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@blinkdotnew/sdk": "2.11.1",
+    "@coze/api": "^1.3.9",
     "@dnd-kit/core": "^6.3.1",
     "@eslint/js": "^10.0.1",
     "@hookform/resolvers": "^6.0.1",

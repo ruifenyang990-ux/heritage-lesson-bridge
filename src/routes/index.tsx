@@ -2,8 +2,10 @@ import { useState, type FormEvent } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { ArrowDown, ArrowUpRight, Check, Clipboard, Feather, LoaderCircle, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
+import { CozeAPI, ChatStatus, RoleType } from '@coze/api'
 
-const projects = ['羌绣', '藏羌剪纸', '博巴森根'] as const
+const projects = ['羌绣', '藏织', '博巴森根'] as const
+const subjects = ['美术', '语文', '英语'] as const
 const requiredHeadings = ['教学任务', '教学目标', '教学重难点', '学情分析', '教学过程', '教学资源', '课后反思']
 const headingPattern = /^(?:#{1,3}\s*)?(?:[一二三四五六七八九十]+[、.．]\s*)?(AI助教推荐：课堂导入素材|课堂导入素材|教学任务|教学目标|教学重难点|学情分析|教学过程|教学资源|课后反思)\s*[:：]?\s*$/
 
@@ -21,7 +23,26 @@ function splitLesson(text: string): LessonBlock[] {
       current.body += `${current.body ? '\n' : ''}${line}`
     }
   }
-  return blocks.map((block) => ({ ...block, body: block.body.trim() })).filter((block) => block.body)
+  return blocks.map((block) => {
+    let formattedBody = block.body.trim()
+    // 分号后的并列要点：换行并加粗小标题（如"；艺术表现："）
+    formattedBody = formattedBody.replace(/([；;])\s*([\u4e00-\u9fa5]{2,6}[：:])/g, '$1\n\n**$2**')
+    // 分号/句号后的步骤序号（如"2. 示范"）换行分段
+    formattedBody = formattedBody.replace(/([；;。])\s*(?=\d{1,2}[.．、])/g, '$1\n\n')
+    // 段首的步骤标签加粗（如"1. 导入（5分钟）："）
+    formattedBody = formattedBody.replace(/(^|\n)(\d{1,2}[.．、][^\n：:]{1,20}[：:])/g, '$1**$2**')
+    // 段首的要点标签加粗（如"审美感知：""重点："）
+    formattedBody = formattedBody.replace(/(^|\n)([\u4e00-\u9fa5]{2,6}[：:])/g, '$1**$2**')
+    return { ...block, body: formattedBody }
+  }).filter((block) => block.body)
+}
+
+function renderWithBold(text: string) {
+  return text.split(/(\*\*[^*]+\*\*)/g).map((part, index) =>
+    part.startsWith('**') && part.endsWith('**')
+      ? <strong key={index} className="font-semibold text-foreground">{part.slice(2, -2)}</strong>
+      : part,
+  )
 }
 
 export const Route = createFileRoute('/')({
@@ -36,50 +57,53 @@ export const Route = createFileRoute('/')({
 
 function Home() {
   const [heritage, setHeritage] = useState<(typeof projects)[number]>('羌绣')
+  const [subject, setSubject] = useState<string>('美术')
   const [topic, setTopic] = useState('')
   const [audience, setAudience] = useState('小学四年级')
   const [lesson, setLesson] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
+  const [draftScript, setDraftScript] = useState('')
+  const [draftLoading, setDraftLoading] = useState(false)
+  const [draftError, setDraftError] = useState('')
+  const [draftCopied, setDraftCopied] = useState(false)
 
   const generateLesson = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setLoading(true)
     setError('')
     setLesson('')
+    setDraftScript('')
+    setDraftError('')
     try {
-      const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${import.meta.env.VITE_DEEPSEEK_API_KEY}`,
-        },
-        body: JSON.stringify({
-          model: 'deepseek-chat',
-          messages: [
-            {
-              role: 'system',
-              content: '你是一位熟悉《义务教育艺术课程标准（2022年版）》的小学、初中、高中美术教研员，也尊重非物质文化遗产的社区语境。用准确、温和、可落地的中文为一线美术教师备课。围绕审美感知、艺术表现、创意实践、文化理解设计活动，不把非遗简化为装饰，不编造具体传承人、年代或地方史实。总字数约500字，按要求的小标题逐段输出，活动需明确教师与学生行为、时间、评价方式。',
-            },
-            {
-              role: 'user',
-              content: `请为${audience}美术课设计一份以「${heritage}」为核心的教案，备课主题为「${topic.trim()}」。教学内容约500字，需适龄、可操作，并体现义务教育艺术课程标准中的核心素养。必须严格按以下七个小标题输出，标题一字不差：\n${requiredHeadings.join('、')}。\n另在七部分之后增加独立小标题「课堂导入素材」，给出一条可直接讲述的非遗背景小故事或视觉特征观察提示（约80字）。不确定的具体史实请提醒教师向当地传承人或可靠资料核实。`,
-            },
-          ],
-          max_tokens: 1500,
-        }),
-      })
-      if (!response.ok) {
-        const detail = response.status === 401
-          ? 'DeepSeek API 鉴权失败，请检查 .env.local 中的 VITE_DEEPSEEK_API_KEY 是否已填写并重启开发服务器。'
-          : `DeepSeek API 请求失败（HTTP ${response.status}），请稍后重试。`
-        throw new Error(detail)
+      const token = import.meta.env.VITE_COZE_TOKEN as string | undefined
+      const botId = import.meta.env.VITE_COZE_BOT_ID as string | undefined
+      if (!token || !botId) {
+        throw new Error('缺少扣子配置，请检查 .env.local 中的 VITE_COZE_TOKEN 与 VITE_COZE_BOT_ID 是否已填写并保存，然后重启开发服务器。')
       }
-      const data = await response.json()
-      const text: string = data?.choices?.[0]?.message?.content ?? ''
+      const cozeClient = new CozeAPI({
+        token,
+        baseURL: 'https://api.coze.cn',
+        allowPersonalAccessTokenInBrowser: true,
+      })
+      const res = await cozeClient.chat.createAndPoll({
+        bot_id: botId,
+        additional_messages: [
+          {
+            role: RoleType.User,
+            content: `学科：${subject}；年级：${audience}；非遗项目：${heritage}；教学主题：${topic.trim()}。\n\n请依据你的既定人设与知识库，为以上年级与学科设计一份以该非遗项目为核心的教案，教学内容约500字、适龄可操作。所有涉及具体针法、纹样、技艺的内容，必须忠于你知识库中的资料，严禁编造；不确定的具体史实请提醒教师向当地传承人或可靠资料核实。必须严格按以下七个小标题输出，标题独立成行、一字不差，不要加粗或使用其他 Markdown 修饰：\n${requiredHeadings.join('、')}。\n另在七部分之后增加独立小标题「课堂导入素材」，给出一条可直接讲述的非遗背景小故事或视觉特征观察提示（约80字）。`,
+            content_type: 'text',
+          },
+        ],
+      })
+      if (res.chat.status !== ChatStatus.COMPLETED) {
+        throw new Error(`扣子智能体未能完成生成（状态：${res.chat.status}），请稍后重试。`)
+      }
+      const answerMsg = res.messages?.find((msg) => msg.role === 'assistant' && msg.type === 'answer')
+      const text = answerMsg?.content ?? ''
       if (!text.trim()) {
-        throw new Error('模型未返回教案内容，请稍后重试。')
+        throw new Error('智能体未返回教案内容，请检查 Bot 的回复配置后重试。')
       }
       setLesson(text.trim())
       toast.success('教案已生成，可以继续编辑与使用。')
@@ -100,6 +124,71 @@ function Home() {
       window.setTimeout(() => setCopied(false), 1800)
     } catch {
       toast.error('复制失败，请选中教案文字后手动复制。')
+    }
+  }
+
+  const generateDraftScript = async () => {
+    if (!lesson) return
+    setDraftLoading(true)
+    setDraftError('')
+    try {
+      const apiKey = import.meta.env.VITE_DEEPSEEK_API_KEY as string | undefined
+      if (!apiKey) {
+        throw new Error('缺少 DeepSeek 配置，请检查 .env.local 中的 VITE_DEEPSEEK_API_KEY 是否已填写并保存，然后重启开发服务器。')
+      }
+      const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: 'deepseek-chat',
+          messages: [
+            {
+              role: 'system',
+              content: '你是一线任课教师，根据下面这份教案、学科、年级，转换成流畅的课堂口语逐字稿；使用【环节名称（时长）】分段，可以补充板书提示、课堂互动话术；只输出老师口述原话，不要书面教案，整体大约900字。生成逐字稿时，语言难度、提问、讲解深度贴合传入年级：低年级语言童趣、短句为主、少复杂术语；高年级可以增加思辨和专业词汇；英语课逐字稿里的英文内容严格匹配该年级课标，禁止超纲单词句型。',
+            },
+            {
+              role: 'user',
+              content: `学科：${subject}\n年级：${audience}\n教案全文：\n${lesson}`,
+            },
+          ],
+          max_tokens: 2000,
+        }),
+      })
+      if (!response.ok) {
+        const detail = response.status === 401
+          ? 'DeepSeek API 鉴权失败，请检查 .env.local 中的 VITE_DEEPSEEK_API_KEY 是否正确并重启开发服务器。'
+          : response.status === 429
+            ? 'DeepSeek 请求触发限流，请稍等片刻后再试。'
+            : `DeepSeek API 请求失败（HTTP ${response.status}），请稍后重试。`
+        throw new Error(detail)
+      }
+      const data = await response.json()
+      const text: string = data?.choices?.[0]?.message?.content ?? ''
+      if (!text.trim()) {
+        throw new Error('模型未返回逐字稿内容，请稍后重试。')
+      }
+      setDraftScript(text.trim())
+      toast.success('逐字稿已生成。')
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : '生成逐字稿时遇到问题，请稍后重试。'
+      setDraftError(message)
+      toast.error(message)
+    } finally {
+      setDraftLoading(false)
+    }
+  }
+
+  const copyScript = async () => {
+    try {
+      await navigator.clipboard.writeText(draftScript)
+      setDraftCopied(true)
+      toast.success('逐字稿已复制到剪贴板。')
+      window.setTimeout(() => setDraftCopied(false), 1800)
+    } catch {
+      toast.error('复制失败，请选中逐字稿文字后手动复制。')
     }
   }
 
@@ -156,7 +245,7 @@ function Home() {
           <div className="mb-12 flex flex-col justify-between gap-6 border-b border-border pb-8 md:flex-row md:items-end">
             <div>
               <p className="mb-3 text-xs font-medium tracking-[0.22em] text-primary">备课工作台 · LESSON STUDIO</p>
-              <h2 className="font-serif text-4xl leading-tight sm:text-5xl">让文化，走进美术课。</h2>
+              <h2 className="font-serif text-4xl leading-tight sm:text-5xl">让文化，走进{subject}课。</h2>
             </div>
             <p className="max-w-sm text-sm leading-7 text-muted-foreground">从一项非遗出发，把地方文化转化为可感知、可表达、可实践的课堂经验。</p>
           </div>
@@ -170,6 +259,10 @@ function Home() {
                   <p className="mt-1 text-xs text-muted-foreground">为你的下一堂课设定方向</p>
                 </div>
               </div>
+              <label htmlFor="subject" className="mb-2 block text-sm font-medium">学科</label>
+              <select id="subject" value={subject} onChange={(event) => setSubject(event.target.value)} className="mb-6 h-12 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-ring/20">
+                {subjects.map((item) => <option key={item} value={item}>{item}</option>)}
+              </select>
               <label htmlFor="heritage" className="mb-2 block text-sm font-medium">非遗项目</label>
               <select id="heritage" value={heritage} onChange={(event) => setHeritage(event.target.value as (typeof projects)[number])} className="mb-6 h-12 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-ring/20">
                 {projects.map((project) => <option key={project} value={project}>{project}</option>)}
@@ -184,6 +277,7 @@ function Home() {
               <p className="mt-4 text-center text-[11px] leading-5 text-muted-foreground">生成内容供教学设计参考，地方性史实请结合本地资料核验。</p>
             </form>
 
+            <div className="space-y-8">
             <div aria-live="polite" className="min-h-[520px] rounded-[1.25rem] border border-border bg-card/70 p-6 shadow-[var(--shadow-sm)] sm:p-9">
               {loading ? (
                 <div className="flex min-h-[450px] flex-col items-center justify-center text-center">
@@ -196,7 +290,7 @@ function Home() {
                 <div className="flex min-h-[450px] flex-col items-center justify-center text-center">
                   <span className="font-serif text-4xl text-primary">再试一次</span>
                   <p className="mt-4 max-w-md text-sm leading-7 text-muted-foreground">{error}</p>
-                  <p className="mt-3 max-w-md text-xs leading-6 text-muted-foreground">如果提示鉴权失败，请先在 .env.local 中填写 DeepSeek API Key，保存后重启开发服务器再生成。</p>
+                  <p className="mt-3 max-w-md text-xs leading-6 text-muted-foreground">如果提示缺少配置或鉴权失败，请先在 .env.local 中填写 VITE_COZE_TOKEN 与 VITE_COZE_BOT_ID，保存后重启开发服务器再生成。</p>
                 </div>
               ) : lesson ? (
                 <div className="animate-fade-in">
@@ -213,12 +307,12 @@ function Home() {
                   <div className="space-y-6">
                     {lessonBlocks.length ? lessonBlocks.map((block) => <section key={block.title} className="border-l-2 border-accent pl-4 sm:pl-5">
                       <h4 className="mb-2 font-serif text-xl text-primary">{block.title}</h4>
-                      <p className="whitespace-pre-wrap text-sm leading-7 text-foreground/85">{block.body}</p>
+                      <p className="whitespace-pre-wrap text-sm leading-7 text-foreground/85">{renderWithBold(block.body)}</p>
                     </section>) : <p className="whitespace-pre-wrap text-sm leading-7">{lesson}</p>}
                   </div>
                   {intro && <aside className="mt-9 rounded-xl border border-accent/70 bg-secondary/65 p-5 sm:p-6">
                     <div className="mb-3 flex items-center gap-2 text-primary"><Sparkles size={16} /><h4 className="font-medium">AI 助教推荐：课堂导入素材</h4></div>
-                    <p className="whitespace-pre-wrap text-sm leading-7 text-secondary-foreground">{intro.body}</p>
+                    <p className="whitespace-pre-wrap text-sm leading-7 text-secondary-foreground">{renderWithBold(intro.body)}</p>
                     <p className="mt-3 text-[11px] leading-5 text-muted-foreground">涉及地方口述传统或具体寓意时，建议课前向当地传承人及可靠资料核实。</p>
                   </aside>}
                   {!intro && <aside className="mt-9 rounded-xl border border-accent/70 bg-secondary/65 p-5 sm:p-6">
@@ -236,6 +330,47 @@ function Home() {
                   <p className="mt-10 text-xs text-muted-foreground">生成教案后，你可以一键复制全文，并获得一条可用于课堂导入的素材建议。</p>
                 </div>
               )}
+            </div>
+
+            <div aria-live="polite" className="rounded-[1.25rem] border border-border bg-card/70 p-6 shadow-[var(--shadow-sm)] sm:p-9">
+              {draftLoading ? (
+                <div className="flex min-h-[260px] flex-col items-center justify-center text-center">
+                  <span className="mb-5 grid size-14 place-items-center rounded-full bg-secondary text-primary"><LoaderCircle size={24} className="animate-spin" /></span>
+                  <h3 className="font-serif text-xl">正在打磨课堂逐字稿</h3>
+                  <p className="mt-2 text-sm text-muted-foreground">把教学设计转化为可以直接讲述的话术…</p>
+                </div>
+              ) : draftError ? (
+                <div className="flex min-h-[260px] flex-col items-center justify-center text-center">
+                  <span className="font-serif text-2xl text-primary">逐字稿生成失败</span>
+                  <p className="mt-4 max-w-md text-sm leading-7 text-muted-foreground">{draftError}</p>
+                </div>
+              ) : draftScript ? (
+                <div className="animate-fade-in">
+                  <div className="mb-6 flex flex-wrap items-start justify-between gap-4 border-b border-border pb-5">
+                    <div>
+                      <p className="mb-2 text-[11px] tracking-[0.18em] text-primary">课堂逐字稿 · {heritage}</p>
+                      <h3 className="font-serif text-2xl">{topic} · 讲稿</h3>
+                      <p className="mt-2 text-xs text-muted-foreground">依据上方教案生成 · 可直接照读</p>
+                    </div>
+                    <button onClick={copyScript} type="button" className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm transition hover:border-primary hover:text-primary active:scale-[0.98]">
+                      {draftCopied ? <Check size={15} /> : <Clipboard size={15} />}{draftCopied ? '已复制' : '一键复制逐字稿'}
+                    </button>
+                  </div>
+                  <p className="whitespace-pre-wrap text-sm leading-7 text-foreground/85">{renderWithBold(draftScript)}</p>
+                  <p className="mt-6 text-[11px] text-muted-foreground">生成式 AI 逐字稿 · 请结合本班学情与课堂实际灵活调整。</p>
+                </div>
+              ) : (
+                <div className="flex min-h-[260px] flex-col items-start justify-center gap-4 sm:px-4">
+                  <p className="text-xs tracking-[0.2em] text-primary">第二步 · 从教案到课堂</p>
+                  <h3 className="font-serif text-2xl">生成课堂逐字稿</h3>
+                  <p className="max-w-xl text-sm leading-7 text-muted-foreground">{lesson ? '教案已就绪。点击下方按钮，让 AI 把教学设计转化为口语化的课堂讲稿。' : '请先在上方生成教案。逐字稿将依据教案内容撰写，保证课堂节奏一致。'}</p>
+                  <button onClick={generateDraftScript} type="button" disabled={!lesson} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-primary/40 bg-secondary px-5 py-2.5 text-sm font-medium text-primary transition hover:border-primary hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50">
+                    <Sparkles size={15} />生成逐字稿
+                  </button>
+                  <p className="text-[11px] text-muted-foreground">逐字稿将依据上方教案由 DeepSeek 生成。</p>
+                </div>
+              )}
+            </div>
             </div>
           </div>
         </div>
