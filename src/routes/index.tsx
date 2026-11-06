@@ -2,14 +2,76 @@ import { useState, type FormEvent } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { ArrowDown, ArrowUpRight, Check, Clipboard, Feather, LoaderCircle, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
-import { CozeAPI, ChatStatus, RoleType } from '@coze/api'
+import qiangxiuText from '../data/羌绣.txt?raw'
+import zangzhiText from '../data/藏织.txt?raw'
+import bobasengenText from '../data/博巴森根.txt?raw'
+import yangpiText from '../data/羊皮鼓舞.txt?raw'
 
-const projects = ['羌绣', '藏织', '博巴森根'] as const
+const projects = ['羌绣', '藏织', '博巴森根', '羊皮鼓舞'] as const
 const subjects = ['美术', '语文', '英语'] as const
 const requiredHeadings = ['教学任务', '教学目标', '教学重难点', '学情分析', '教学过程', '教学资源', '课后反思']
 const headingPattern = /^(?:#{1,3}\s*)?(?:[一二三四五六七八九十]+[、.．]\s*)?(AI助教推荐：课堂导入素材|课堂导入素材|教学任务|教学目标|教学重难点|学情分析|教学过程|教学资源|课后反思)\s*[:：]?\s*$/
 
+const heritageDocs: Record<string, string> = {
+  '羌绣': qiangxiuText,
+  '藏织': zangzhiText,
+  '博巴森根': bobasengenText,
+  '羊皮鼓舞': yangpiText,
+}
+
 type LessonBlock = { title: string; body: string }
+type PptSlide = { title: string; points: string[]; visual: string }
+
+const MAX_KEYWORD_LENGTH = 15
+
+function clampKeyword(raw: string) {
+  const cleaned = raw
+    .replace(/^[-•·*]\s*/, '')
+    .trim()
+    .replace(/[。；;，,、]$/, '')
+  return Array.from(cleaned).slice(0, MAX_KEYWORD_LENGTH).join('')
+}
+
+function parseSlides(text: string): PptSlide[] {
+  return text
+    .replace(/```[a-zA-Z]*\r?\n?/g, '')
+    .split(/\r?\n\s*-{3,}\s*\r?\n/)
+    .map((chunk) => chunk.trim())
+    .filter(Boolean)
+    .map((chunk) => {
+      const lines = chunk.split('\n').map((line) => line.trim()).filter(Boolean)
+      const rawTitle = (lines[0] ?? '')
+        .replace(/^#+\s*/, '')
+        .replace(/^第[一二三四五六七八九十\d]+页\s*[：:]\s*/, '')
+        .replace(/^[一二三四五六七八九十\d]+[、.．]\s*/, '')
+      const title = Array.from(rawTitle.trim()).slice(0, 20).join('')
+      const points: string[] = []
+      let visual = ''
+      for (const line of lines.slice(1)) {
+        const cleaned = line.replace(/^[-•·*]\s*/, '').trim()
+        if (!cleaned) continue
+        const visualMatch = cleaned.match(/^【?画面提示】?\s*[：:]\s*(.*)$/) || cleaned.match(/^视觉建议\s*[：:]\s*(.*)$/)
+        if (visualMatch) {
+          visual = visualMatch[1].trim()
+          continue
+        }
+        if (/^要点\s*[：:]?$/.test(cleaned)) continue
+        points.push(clampKeyword(cleaned))
+      }
+      return { title, points: points.slice(0, 3), visual }
+    })
+    .filter((slide) => slide.title)
+}
+
+function buildOutlineText(slides: PptSlide[]) {
+  return slides
+    .map((slide, index) => {
+      const lines = [`第${index + 1}页：${slide.title}`, '要点：', ...slide.points]
+      if (slide.visual) lines.push(`【画面提示】：${slide.visual}`)
+      return lines.join('\n')
+    })
+    .join('\n\n---\n\n')
+}
 
 function splitLesson(text: string): LessonBlock[] {
   const blocks: LessonBlock[] = []
@@ -68,6 +130,11 @@ function Home() {
   const [draftLoading, setDraftLoading] = useState(false)
   const [draftError, setDraftError] = useState('')
   const [draftCopied, setDraftCopied] = useState(false)
+  const [pptCopied, setPptCopied] = useState(false)
+  const [slides, setSlides] = useState<PptSlide[]>([])
+  const [pptLoading, setPptLoading] = useState(false)
+  const [pptError, setPptError] = useState('')
+  const [resultTab, setResultTab] = useState<'lesson' | 'script' | 'ppt'>('lesson')
 
   const generateLesson = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -76,34 +143,33 @@ function Home() {
     setLesson('')
     setDraftScript('')
     setDraftError('')
+    setSlides([])
+    setPptError('')
+    setResultTab('lesson')
     try {
-      const token = import.meta.env.VITE_COZE_TOKEN as string | undefined
-      const botId = import.meta.env.VITE_COZE_BOT_ID as string | undefined
-      if (!token || !botId) {
-        throw new Error('缺少扣子配置，请检查 .env.local 中的 VITE_COZE_TOKEN 与 VITE_COZE_BOT_ID 是否已填写并保存，然后重启开发服务器。')
-      }
-      const cozeClient = new CozeAPI({
-        token,
-        baseURL: 'https://api.coze.cn',
-        allowPersonalAccessTokenInBrowser: true,
+      const promptText = `学科：${subject}；年级：${audience}；非遗项目：${heritage}；教学主题：${topic.trim()}。\n\n请依据下面提供的非遗资料，为以上年级与学科设计一份以该非遗项目为核心的教案，教学内容约500字、适龄可操作。所有涉及具体针法、纹样、技艺的内容，必须忠于所提供的资料，严禁编造；资料未覆盖的具体史实请提醒教师向当地传承人或可靠资料核实。必须严格按以下七个小标题输出，标题独立成行、一字不差，不要加粗或使用其他 Markdown 修饰：\n${requiredHeadings.join('、')}。\n另在七部分之后增加独立小标题「课堂导入素材」，给出一条可直接讲述的非遗背景小故事或视觉特征观察提示（约80字）。`
+      const currentDocument = heritageDocs[heritage] || ''
+      const res = await fetch('/.netlify/functions/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: promptText,
+          documentText: currentDocument,
+        }),
       })
-      const res = await cozeClient.chat.createAndPoll({
-        bot_id: botId,
-        additional_messages: [
-          {
-            role: RoleType.User,
-            content: `学科：${subject}；年级：${audience}；非遗项目：${heritage}；教学主题：${topic.trim()}。\n\n请依据你的既定人设与知识库，为以上年级与学科设计一份以该非遗项目为核心的教案，教学内容约500字、适龄可操作。所有涉及具体针法、纹样、技艺的内容，必须忠于你知识库中的资料，严禁编造；不确定的具体史实请提醒教师向当地传承人或可靠资料核实。必须严格按以下七个小标题输出，标题独立成行、一字不差，不要加粗或使用其他 Markdown 修饰：\n${requiredHeadings.join('、')}。\n另在七部分之后增加独立小标题「课堂导入素材」，给出一条可直接讲述的非遗背景小故事或视觉特征观察提示（约80字）。`,
-            content_type: 'text',
-          },
-        ],
-      })
-      if (res.chat.status !== ChatStatus.COMPLETED) {
-        throw new Error(`扣子智能体未能完成生成（状态：${res.chat.status}），请稍后重试。`)
+      if (!res.ok) {
+        let detail = ''
+        try {
+          detail = (await res.json())?.error ?? ''
+        } catch {
+          // 响应体不是 JSON 时忽略，使用默认提示
+        }
+        throw new Error(detail ? `生成失败：${detail}` : `网络请求失败（HTTP ${res.status}）`)
       }
-      const answerMsg = res.messages?.find((msg) => msg.role === 'assistant' && msg.type === 'answer')
-      const text = answerMsg?.content ?? ''
+      const data = await res.json()
+      const text: string = data?.content ?? ''
       if (!text.trim()) {
-        throw new Error('智能体未返回教案内容，请检查 Bot 的回复配置后重试。')
+        throw new Error('后端未返回有效内容')
       }
       setLesson(text.trim())
       toast.success('教案已生成，可以继续编辑与使用。')
@@ -131,6 +197,8 @@ function Home() {
     if (!lesson) return
     setDraftLoading(true)
     setDraftError('')
+    setSlides([])
+    setPptError('')
     try {
       const apiKey = import.meta.env.VITE_DEEPSEEK_API_KEY as string | undefined
       if (!apiKey) {
@@ -189,6 +257,69 @@ function Home() {
       window.setTimeout(() => setDraftCopied(false), 1800)
     } catch {
       toast.error('复制失败，请选中逐字稿文字后手动复制。')
+    }
+  }
+
+  const copyPptOutline = async () => {
+    if (!slides.length) return
+    try {
+      await navigator.clipboard.writeText(buildOutlineText(slides))
+      setPptCopied(true)
+      toast.success('大纲已复制，去 WPS AI / Kimi 生成精美课件吧。')
+      window.setTimeout(() => setPptCopied(false), 1800)
+    } catch {
+      toast.error('复制失败，请手动选中大纲文字后复制。')
+    }
+  }
+
+  const generatePpt = async () => {
+    if (!draftScript) return
+    setPptLoading(true)
+    setPptError('')
+    try {
+      const apiKey = import.meta.env.VITE_DEEPSEEK_API_KEY as string | undefined
+      if (!apiKey) {
+        throw new Error('缺少 DeepSeek 配置，请检查 .env.local 中的 VITE_DEEPSEEK_API_KEY 是否已填写并保存，然后重启开发服务器。')
+      }
+      const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: 'deepseek-chat',
+          messages: [
+            {
+              role: 'user',
+              content: `你是一位顶级课件设计师。请根据以下【逐字稿】，提取出用于课堂投影展示的 PPT 大纲。\n要求：\n- 绝对不能把原句复制上去！必须高度提炼为短句或关键词。\n- 每一页的要点不能超过 3 条，每一条的字数不能超过 ${MAX_KEYWORD_LENGTH} 个字。\n- 在每一页最后一行加上「【画面提示】：建议配什么图或播放什么视频」（注意：这行仅仅作为提示，不要做成幻灯片的内容）。\n- 每一页之间必须使用三个减号 "---" 分割。\n格式严格如下：\n第X页：[大标题（4-8字）]\n要点：\n[关键词/短句 1]\n\n[关键词/短句 2]\n【画面提示】：[提示内容]\n\n逐字稿内容如下：${draftScript}`,
+            },
+          ],
+          max_tokens: 2000,
+        }),
+      })
+      if (!response.ok) {
+        const detail = response.status === 401
+          ? 'DeepSeek API 鉴权失败，请检查 .env.local 中的 VITE_DEEPSEEK_API_KEY 是否正确并重启开发服务器。'
+          : response.status === 429
+            ? 'DeepSeek 请求触发限流，请稍等片刻后再试。'
+            : `DeepSeek API 请求失败（HTTP ${response.status}），请稍后重试。`
+        throw new Error(detail)
+      }
+      const data = await response.json()
+      const text: string = data?.choices?.[0]?.message?.content ?? ''
+      const parsed = parseSlides(text)
+      if (!parsed.length) {
+        throw new Error('模型未返回有效的 PPT 大纲，请重试。')
+      }
+      setSlides(parsed)
+      toast.success(`已生成 ${parsed.length} 页 PPT 大纲。`)
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : '生成 PPT 大纲时遇到问题，请稍后重试。'
+      setPptError(message)
+      toast.error(message)
+    } finally {
+      setPptLoading(false)
     }
   }
 
@@ -277,8 +408,17 @@ function Home() {
               <p className="mt-4 text-center text-[11px] leading-5 text-muted-foreground">生成内容供教学设计参考，地方性史实请结合本地资料核验。</p>
             </form>
 
-            <div className="space-y-8">
-            <div aria-live="polite" className="min-h-[520px] rounded-[1.25rem] border border-border bg-card/70 p-6 shadow-[var(--shadow-sm)] sm:p-9">
+            <div>
+              <div role="tablist" aria-label="备课结果切换" className="mb-5 flex flex-wrap gap-2 border-b border-border pb-5">
+                {([['lesson', '教案'], ['script', '课堂逐字稿'], ['ppt', '课堂 PPT']] as const).map(([key, label]) => (
+                  <button key={key} role="tab" type="button" aria-selected={resultTab === key} onClick={() => setResultTab(key)} className={`rounded-full border px-5 py-2 text-sm transition ${resultTab === key ? 'border-primary bg-secondary font-medium text-primary' : 'border-border bg-background text-muted-foreground hover:border-primary/50 hover:text-primary'}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {resultTab === 'lesson' && (
+              <div aria-live="polite" className="min-h-[520px] rounded-[1.25rem] border border-border bg-card/70 p-6 shadow-[var(--shadow-sm)] sm:p-9">
               {loading ? (
                 <div className="flex min-h-[450px] flex-col items-center justify-center text-center">
                   <span className="mb-6 grid size-16 place-items-center rounded-full bg-secondary text-primary"><LoaderCircle size={28} className="animate-spin" /></span>
@@ -290,7 +430,7 @@ function Home() {
                 <div className="flex min-h-[450px] flex-col items-center justify-center text-center">
                   <span className="font-serif text-4xl text-primary">再试一次</span>
                   <p className="mt-4 max-w-md text-sm leading-7 text-muted-foreground">{error}</p>
-                  <p className="mt-3 max-w-md text-xs leading-6 text-muted-foreground">如果提示缺少配置或鉴权失败，请先在 .env.local 中填写 VITE_COZE_TOKEN 与 VITE_COZE_BOT_ID，保存后重启开发服务器再生成。</p>
+                  <p className="mt-3 max-w-md text-xs leading-6 text-muted-foreground">如果提示缺少配置或鉴权失败，请先在 .env 中填写 DEEPSEEK_API_KEY（本地），或在 Netlify 后台设置环境变量（线上），保存后重启开发服务器再生成。</p>
                 </div>
               ) : lesson ? (
                 <div className="animate-fade-in">
@@ -330,9 +470,11 @@ function Home() {
                   <p className="mt-10 text-xs text-muted-foreground">生成教案后，你可以一键复制全文，并获得一条可用于课堂导入的素材建议。</p>
                 </div>
               )}
-            </div>
+              </div>
+              )}
 
-            <div aria-live="polite" className="rounded-[1.25rem] border border-border bg-card/70 p-6 shadow-[var(--shadow-sm)] sm:p-9">
+              {resultTab === 'script' && (
+              <div aria-live="polite" className="min-h-[520px] rounded-[1.25rem] border border-border bg-card/70 p-6 shadow-[var(--shadow-sm)] sm:p-9">
               {draftLoading ? (
                 <div className="flex min-h-[260px] flex-col items-center justify-center text-center">
                   <span className="mb-5 grid size-14 place-items-center rounded-full bg-secondary text-primary"><LoaderCircle size={24} className="animate-spin" /></span>
@@ -350,7 +492,7 @@ function Home() {
                     <div>
                       <p className="mb-2 text-[11px] tracking-[0.18em] text-primary">课堂逐字稿 · {heritage}</p>
                       <h3 className="font-serif text-2xl">{topic} · 讲稿</h3>
-                      <p className="mt-2 text-xs text-muted-foreground">依据上方教案生成 · 可直接照读</p>
+                      <p className="mt-2 text-xs text-muted-foreground">依据当前教案生成 · 可直接照读</p>
                     </div>
                     <button onClick={copyScript} type="button" className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm transition hover:border-primary hover:text-primary active:scale-[0.98]">
                       {draftCopied ? <Check size={15} /> : <Clipboard size={15} />}{draftCopied ? '已复制' : '一键复制逐字稿'}
@@ -363,14 +505,83 @@ function Home() {
                 <div className="flex min-h-[260px] flex-col items-start justify-center gap-4 sm:px-4">
                   <p className="text-xs tracking-[0.2em] text-primary">第二步 · 从教案到课堂</p>
                   <h3 className="font-serif text-2xl">生成课堂逐字稿</h3>
-                  <p className="max-w-xl text-sm leading-7 text-muted-foreground">{lesson ? '教案已就绪。点击下方按钮，让 AI 把教学设计转化为口语化的课堂讲稿。' : '请先在上方生成教案。逐字稿将依据教案内容撰写，保证课堂节奏一致。'}</p>
+                  <p className="max-w-xl text-sm leading-7 text-muted-foreground">{lesson ? '教案已就绪。点击下方按钮，让 AI 把教学设计转化为口语化的课堂讲稿。' : '请先在「教案」标签页生成教案。逐字稿将依据教案内容撰写，保证课堂节奏一致。'}</p>
                   <button onClick={generateDraftScript} type="button" disabled={!lesson} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-primary/40 bg-secondary px-5 py-2.5 text-sm font-medium text-primary transition hover:border-primary hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50">
                     <Sparkles size={15} />生成逐字稿
                   </button>
-                  <p className="text-[11px] text-muted-foreground">逐字稿将依据上方教案由 DeepSeek 生成。</p>
+                  <p className="text-[11px] text-muted-foreground">逐字稿将依据当前教案由 DeepSeek 生成。</p>
                 </div>
               )}
-            </div>
+              </div>
+              )}
+
+              {resultTab === 'ppt' && (
+              <div aria-live="polite" className="min-h-[520px] rounded-[1.25rem] border border-border bg-card/70 p-6 shadow-[var(--shadow-sm)] sm:p-9">
+                {pptLoading ? (
+                  <div className="flex min-h-[450px] flex-col items-center justify-center text-center">
+                    <span className="mb-6 grid size-16 place-items-center rounded-full bg-secondary text-primary"><LoaderCircle size={28} className="animate-spin" /></span>
+                    <h3 className="font-serif text-2xl">正在提炼课件大纲</h3>
+                    <p className="mt-2 text-sm text-muted-foreground">把逐字稿高度提炼为关键词、短句与画面提示…</p>
+                  </div>
+                ) : pptError ? (
+                  <div className="flex min-h-[450px] flex-col items-center justify-center text-center">
+                    <span className="font-serif text-4xl text-primary">再试一次</span>
+                    <p className="mt-4 max-w-md text-sm leading-7 text-muted-foreground">{pptError}</p>
+                  </div>
+                ) : slides.length ? (
+                  <div className="animate-fade-in">
+                    <div className="mb-5 flex flex-wrap items-start justify-between gap-4 border-b border-border pb-6">
+                      <div>
+                        <p className="mb-2 text-[11px] tracking-[0.18em] text-primary">AI PPT 大纲 · {heritage}</p>
+                        <h3 className="font-serif text-3xl">{topic}</h3>
+                        <p className="mt-2 text-xs text-muted-foreground">共 {slides.length} 页 · 依据当前逐字稿生成</p>
+                      </div>
+                      <div className="flex flex-col items-end gap-1.5">
+                        <button onClick={copyPptOutline} type="button" className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground transition hover:opacity-90 active:scale-[0.98]">
+                          {pptCopied ? <Check size={15} /> : <Clipboard size={15} />}{pptCopied ? '已复制' : '复制大纲去生成精美 PPT'}
+                        </button>
+                        <p className="text-[11px] leading-5 text-muted-foreground">💡 提示：复制上述大纲后，可打开 WPS AI 或 豆包网页版，使用“一键生成 PPT”功能，即可获得带图片和排版的高级课件。</p>
+                      </div>
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      {slides.map((slide, index) => (
+                        <figure key={`${index}-${slide.title}`} className="flex aspect-video gap-3 overflow-hidden rounded-xl border border-border bg-background p-3 shadow-[var(--shadow-sm)]">
+                          <div className="flex min-w-0 flex-1 flex-col gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="grid size-6 shrink-0 place-items-center rounded-full bg-secondary text-[11px] font-semibold text-primary">{index + 1}</span>
+                              <h4 className="truncate font-serif text-base leading-tight text-foreground">{slide.title}</h4>
+                            </div>
+                            <ul className="flex-1 space-y-1.5 overflow-hidden">
+                              {slide.points.map((point, pointIndex) => (
+                                <li key={`${pointIndex}-${point}`} className="flex gap-1.5 text-xs leading-5 text-foreground/85">
+                                  <span className="shrink-0 text-primary">·</span>
+                                  <span className="truncate">{point}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                          <div className="flex w-[38%] shrink-0 flex-col rounded-lg bg-muted/70 p-2.5">
+                            <span className="mb-1 text-[9px] font-semibold tracking-[0.12em] text-muted-foreground">画面提示 · 供老师参考，不投屏</span>
+                            <p className="flex-1 overflow-hidden text-[10px] leading-4 text-muted-foreground">{slide.visual || '（可配一张相关图片或短视频）'}</p>
+                          </div>
+                        </figure>
+                      ))}
+                    </div>
+                    <p className="mt-6 text-[11px] text-muted-foreground">大纲由 DeepSeek 依据当前逐字稿生成 · 卡片右侧画面提示仅供备课参考，不会出现在幻灯片中。</p>
+                  </div>
+                ) : (
+                  <div className="flex min-h-[450px] flex-col items-start justify-center gap-4 sm:px-4">
+                    <p className="text-xs tracking-[0.2em] text-primary">第三步 · 从逐字稿到课件</p>
+                    <h3 className="font-serif text-2xl">生成课堂 PPT 大纲</h3>
+                    <p className="max-w-xl text-sm leading-7 text-muted-foreground">{draftScript ? '逐字稿已就绪。AI 将从中提炼关键词与画面提示，生成精简大纲，复制后即可在 WPS AI / Kimi 一键生成精美课件。' : '请先在「课堂逐字稿」标签页生成逐字稿，PPT 大纲将依据逐字稿内容自动编排。'}</p>
+                    <button onClick={generatePpt} type="button" disabled={!draftScript} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-primary/40 bg-secondary px-5 py-2.5 text-sm font-medium text-primary transition hover:border-primary hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50">
+                      <Sparkles size={15} />生成 PPT 大纲
+                    </button>
+                    <p className="text-[11px] text-muted-foreground">大纲将依据当前逐字稿由 DeepSeek 生成，复制后可在 WPS AI、Kimi 等工具一键生成课件。</p>
+                  </div>
+                )}
+              </div>
+              )}
             </div>
           </div>
         </div>
