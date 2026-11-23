@@ -1,3 +1,5 @@
+import { lessonTemplateText } from './lesson-template.mjs'
+
 const json = (payload, statusCode = 200) =>
   new Response(JSON.stringify(payload), {
     status: statusCode,
@@ -40,16 +42,16 @@ export default async (req) => {
           {
             role: 'system',
             content:
-              '你是一位熟悉非物质文化遗产教育的资深教研员。请严格依据用户消息中的要求与其提供的非遗资料撰写教案：所有针法、纹样、技艺细节必须忠于资料，严禁编造；资料未覆盖的史实请提醒教师向当地传承人或可靠资料核实。直接输出教案正文，不要输出任何解释性文字。',
+              '你是一位熟悉非物质文化遗产教育的资深教研员。请严格依据用户消息中的要求、教案模板框架与非遗资料撰写教案：所有针法、纹样、技艺细节必须忠于资料，严禁编造；资料未覆盖的史实请提醒教师向当地传承人或可靠资料核实。直接输出教案正文，不要输出任何解释性文字。',
           },
           {
             role: 'user',
             content: documentText
-              ? `${prompt}\n\n【非遗资料】\n${documentText}`
-              : `${prompt}\n\n【非遗资料】（未提供，请基于通用知识谨慎生成，并在课后反思中明确提示教师补充本地资料。）`,
+              ? `${prompt}\n\n${lessonTemplateText}\n\n【非遗资料】\n${documentText}`
+              : `${prompt}\n\n${lessonTemplateText}\n\n【非遗资料】（未提供，请基于通用知识谨慎生成，并在教学反思中明确提示教师补充本地资料。）`,
           },
         ],
-        max_tokens: 2000,
+        max_tokens: 4000,
       }),
     })
 
