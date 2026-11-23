@@ -7,6 +7,7 @@ import {
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Toaster } from '@/components/ui/sonner'
+import { SimpleAuthGate } from '@/components/SimpleAuthGate'
 import type { ReactNode } from 'react'
 import indexCss from '../index.css?url'
 
@@ -112,7 +113,10 @@ function RootDocument({ children }: { children: ReactNode }) {
               `src/routes/app/`. Landing pages, marketing sites, content, and games
               stay full-bleed (delete `src/routes/app.tsx` + `src/routes/app/`).
             */}
-            {children}
+            {/* 整站登录门：输入账号密码（YL / 9999）后才能使用工具 */}
+            <SimpleAuthGate>
+              {children}
+            </SimpleAuthGate>
           </TooltipProvider>
         </QueryClientProvider>
         <Scripts />
