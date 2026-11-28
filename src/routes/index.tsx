@@ -24,7 +24,7 @@ const heritageDocs: Record<string, string> = {
 type LessonBlock = { title: string; body: string }
 type PptSlide = { title: string; points: string[]; visual: string }
 type GalleryItem = { title?: string; image_url?: string; description?: string }
-type TextbookRow = { grade?: string | null; textbook_name?: string | null; subject?: string | null; integration_point?: string | null }
+type TextbookRow = { grade?: string | null; textbook_name?: string | null; subject?: string | null; integration_point?: string | null; volume?: string | null; related_pattern?: string | null; standard?: string | null }
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.replace(/\/+$/, '')
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined
@@ -145,7 +145,9 @@ function Home() {
   const [heritage, setHeritage] = useState<(typeof projects)[number]>('剪纸')
   const [subject, setSubject] = useState<string>('艺术')
   const [topic, setTopic] = useState('') // 备课主题已移除输入框，由课文名或非遗项目自动派生
-  const [audience, setAudience] = useState('小学四年级')
+  const [audience, setAudience] = useState('小学一年级')
+  const [volume, setVolume] = useState<'上册' | '下册'>('上册')
+  const [goalFramework, setGoalFramework] = useState<'三维目标' | '核心素养'>('三维目标')
   const [lesson, setLesson] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -165,12 +167,13 @@ function Home() {
   const [galleryLoaded, setGalleryLoaded] = useState(false)
   const [textbookRows, setTextbookRows] = useState<TextbookRow[]>([])
   const [textbookName, setTextbookName] = useState('')
+  const [matchedMaterials, setMatchedMaterials] = useState<GalleryItem[]>([])
 
   // 拉取教材映射表，驱动「学科 / 年级 / 课文名」级联下拉
   const fetchTextbookMapping = async () => {
     if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return
     try {
-      const res = await fetch(`${SUPABASE_URL}/rest/v1/textbook_mapping?select=grade,textbook_name,subject,integration_point`, {
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/textbook_mapping?select=grade,textbook_name,subject,integration_point,volume,standard`, {
         headers: {
           apikey: SUPABASE_ANON_KEY,
           Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
@@ -207,48 +210,79 @@ function Home() {
     setSlides([])
     setPptError('')
     setResultTab('lesson')
+    setMatchedMaterials([])
     try {
-      // 选中课文名时：实时查询融合切入点，并从 jianzhi_data 匹配剪纸图文素材
+      // 选中课文名时：实时查询融合切入点与关联图案；无论是否有课文名，都从 jianzhi_data 匹配剪纸图文素材
       let integrationPoint = selectedTextbook?.integration_point ?? ''
+      let standardEntry = selectedTextbook?.standard ?? ''
       let materials: GalleryItem[] = []
-      if (textbookName && SUPABASE_URL && SUPABASE_ANON_KEY) {
+      if (SUPABASE_URL && SUPABASE_ANON_KEY) {
         const supaHeaders = { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` }
-        try {
-          const mapRes = await fetch(`${SUPABASE_URL}/rest/v1/textbook_mapping?select=integration_point&textbook_name=eq.${encodeURIComponent(textbookName)}`, { headers: supaHeaders })
-          if (mapRes.ok) {
-            const rows: TextbookRow[] = await mapRes.json()
-            if (Array.isArray(rows) && rows[0]?.integration_point) integrationPoint = rows[0].integration_point
+        // related_pattern 形如「剪纸-兔子,剪纸-老虎」：切分成素材名数组（去首尾空格）
+        let patternNames: string[] = []
+        if (textbookName) {
+          try {
+            const mapRes = await fetch(`${SUPABASE_URL}/rest/v1/textbook_mapping?select=integration_point,related_pattern,standard&textbook_name=eq.${encodeURIComponent(textbookName)}&or=(volume.eq.${encodeURIComponent(volume)},volume.is.null)`, { headers: supaHeaders })
+            if (mapRes.ok) {
+              const rows: TextbookRow[] = await mapRes.json()
+              if (Array.isArray(rows) && rows[0]) {
+                if (rows[0].integration_point) integrationPoint = rows[0].integration_point
+                if (rows[0].standard) standardEntry = rows[0].standard
+                patternNames = (rows[0].related_pattern ?? '').split(',').map((name) => name.trim()).filter(Boolean)
+              }
+            }
+          } catch {
+            // 查询失败时回退到页面已缓存的数据
           }
-        } catch {
-          // 查询失败时回退到页面已缓存的切入点数据
         }
         try {
-          const jzRes = await fetch(`${SUPABASE_URL}/rest/v1/jianzhi_data?select=title,image_url,description`, { headers: supaHeaders })
-          if (jzRes.ok) {
-            const rows: GalleryItem[] = await jzRes.json()
-            const all = (Array.isArray(rows) ? rows : []).filter((row) => row.image_url)
-            const keywords = [textbookName, ...integrationPoint.split(/[、，,；;。\s]+/)]
-              .map((word) => word.trim())
-              .filter((word) => word.length >= 2)
-            const matched = all.filter((row) => {
-              const haystack = `${row.title ?? ''} ${row.description ?? ''}`
-              return keywords.some((word) => haystack.includes(word))
-            })
-            materials = (matched.length ? matched : all).slice(0, 8)
+          if (patternNames.length) {
+            // 等价于 supabase.from('jianzhi_data').select('*').in('title', patternNames)：一次性取回多张素材
+            const inFilter = patternNames.map((name) => `"${name.replace(/"/g, '""')}"`).join(',')
+            const jzRes = await fetch(`${SUPABASE_URL}/rest/v1/jianzhi_data?select=title,image_url,description&title=in.(${encodeURIComponent(inFilter)})`, { headers: supaHeaders })
+            if (jzRes.ok) {
+              const rows: GalleryItem[] = await jzRes.json()
+              materials = (Array.isArray(rows) ? rows : []).filter((row) => row.image_url)
+            }
+          }
+          if (!materials.length) {
+            // 回退：related_pattern 未配置或没查到时，按课文名/切入点关键词匹配
+            const jzRes = await fetch(`${SUPABASE_URL}/rest/v1/jianzhi_data?select=title,image_url,description&or=(volume.eq.${encodeURIComponent(volume)},volume.is.null)`, { headers: supaHeaders })
+            if (jzRes.ok) {
+              const rows: GalleryItem[] = await jzRes.json()
+              const all = (Array.isArray(rows) ? rows : []).filter((row) => row.image_url)
+              const keywords = [textbookName, ...integrationPoint.split(/[、，,；;。\s]+/)]
+                .map((word) => word.trim())
+                .filter((word) => word.length >= 2)
+              const matched = all.filter((row) => {
+                const haystack = `${row.title ?? ''} ${row.description ?? ''}`
+                return keywords.some((word) => haystack.includes(word))
+              })
+              materials = (matched.length ? matched : all).slice(0, 8)
+            }
           }
         } catch {
           // 素材查询失败时按无素材继续生成
         }
         if (materials.length) toast.success(`已匹配到 ${materials.length} 条剪纸素材，将嵌入教案。`)
       }
+      // 供左侧「素材展示区」渲染（无匹配关键词时展示全部素材）
+      setMatchedMaterials(materials)
       const materialsBlock = materials.length
         ? `\n\n【剪纸图文素材】（共 ${materials.length} 条；图片链接必须原样使用，禁止改写、缩写或虚构）\n${materials.map((item, index) => `${index + 1}. 《${item.title ?? '未命名素材'}》${item.description ? `：${item.description}` : ''}\n   图片：![${item.title ?? '素材'}](${item.image_url})`).join('\n')}\n`
         : ''
       const subjectFocus = subject === '语文'
         ? '本课为语文学科，教学目标须对应语文课标核心素养（文化自信、语言运用、思维能力、审美创造），围绕非遗文本展开识字与写字、阅读与鉴赏、表达与交流等语言实践活动，兼顾口语交际与书面表达训练。'
         : '本课为艺术学科，教学目标须对应艺术课标核心素养（审美感知、艺术表现、创意实践、文化理解），突出观察感知、动手实践与文化理解。'
+      // 教学目标框架二选一：三维目标（模板默认四标签）或学科核心素养分条
+      const coreCompetencies = subject === '语文'
+        ? '文化自信、语言运用、思维能力、审美创造'
+        : '审美感知、艺术表现、创意实践、文化理解'
+      const goalInstruction = goalFramework === '核心素养'
+        ? `教学目标不使用三维目标体系，改为按学科核心素养分四条撰写，每条以素养维度名开头（如「文化自信：」），素养维度为：${coreCompetencies}；此要求优先于模板框架中教学目标的四标签写法。`
+        : '教学目标按三维目标体系分四条撰写，每条以标签开头：知识目标、技能目标、情感与价值目标、认知目标。'
       const effectiveTopic = textbookName || `${heritage}与${subject}课堂的美育融合`
-      const promptText = `学科：${subject}；年级：${audience}；${textbookName ? `课文名：${textbookName}；${integrationPoint ? `融合切入点：${integrationPoint}；` : ''}` : ''}非遗项目：${heritage}；教学主题：${effectiveTopic}。\n\n请依据下面提供的非遗资料${materials.length ? '与剪纸图文素材' : ''}，为以上年级与学科设计一份以该非遗项目为核心的教案，适龄可操作。${subjectFocus}${textbookName ? '教学设计需围绕所选课文名展开，并自然融入所给的融合切入点。' : ''}${materials.length ? '教案正文中须嵌入素材图片：主要放在「课堂导入素材」和「教学环节与时间安排」涉及展示素材的环节处，格式严格为 Markdown 图片语法 ![素材标题](图片链接)，链接必须与素材列表中的完全一致、逐字符原样保留；每张图片至多使用一次；与教学无关的素材可不嵌入。' : ''}所有涉及具体针法、纹样、技艺的内容，必须忠于所提供的资料，严禁编造；资料未覆盖的具体史实请提醒教师向当地传承人或可靠资料核实。必须严格按照系统附带的【教案设计模板框架】组织教案，并输出以下全部小标题，标题独立成行、一字不差，不要加序号、不要加粗或使用其他 Markdown 修饰：\n${requiredHeadings.join('、')}。\n另在所有部分之后增加独立小标题「课堂导入素材」，给出一条可直接讲述的非遗背景小故事或视觉特征观察提示（约80字）。${materialsBlock}`
+      const promptText = `学科：${subject}；年级：${audience}（${volume}）；${textbookName ? `课文名：${textbookName}；${integrationPoint ? `融合切入点：${integrationPoint}；` : ''}${standardEntry ? `课标条目：${standardEntry}；` : ''}` : ''}非遗项目：${heritage}；教学主题：${effectiveTopic}。\n\n请依据下面提供的非遗资料${materials.length ? '与剪纸图文素材' : ''}，为以上年级与学科设计一份以该非遗项目为核心的教案，适龄可操作，学期进度与认知水平须贴合所选册别。${goalInstruction}${standardEntry ? '教学目标与教学设计须紧扣上述课标条目。' : ''}${subjectFocus}${textbookName ? '教学设计需围绕所选课文名展开，并自然融入所给的融合切入点。' : ''}${materials.length ? '请合理利用上面列表中的多张图案素材来设计教学环节（观察、比较、拼图式赏析等），教案正文中须嵌入素材图片：主要放在「课堂导入素材」和「教学环节与时间安排」涉及展示素材的环节处，格式严格为 Markdown 图片语法 ![素材标题](图片链接)，链接必须与素材列表中的完全一致、逐字符原样保留；每张图片至多使用一次；与教学无关的素材可不嵌入。' : ''}所有涉及具体针法、纹样、技艺的内容，必须忠于所提供的资料，严禁编造；资料未覆盖的具体史实请提醒教师向当地传承人或可靠资料核实。必须严格按照系统附带的【教案设计模板框架】组织教案，并输出以下全部小标题，标题独立成行、一字不差，不要加序号、不要加粗或使用其他 Markdown 修饰：\n${requiredHeadings.join('、')}。\n另在所有部分之后增加独立小标题「课堂导入素材」，给出一条可直接讲述的非遗背景小故事或视觉特征观察提示（约80字）。${materialsBlock}`
       const currentDocument = heritageDocs[heritage] || ''
       const res = await fetch('/.netlify/functions/generate', {
         method: 'POST',
@@ -320,7 +354,7 @@ function Home() {
             },
             {
               role: 'user',
-              content: `学科：${subject}\n年级：${audience}\n教案全文：\n${lesson}`,
+              content: `学科：${subject}\n年级：${audience}（${volume}）\n教案全文：\n${lesson}`,
             },
           ],
           max_tokens: 2000,
@@ -366,7 +400,7 @@ function Home() {
     try {
       await navigator.clipboard.writeText(buildOutlineText(slides))
       setPptCopied(true)
-      toast.success('大纲已复制，去 WPS AI / Kimi 生成精美课件吧。')
+      toast.success('大纲已复制，去 豆包 / Kimi 生成精美课件吧。')
       window.setTimeout(() => setPptCopied(false), 1800)
     } catch {
       toast.error('复制失败，请手动选中大纲文字后复制。')
@@ -471,10 +505,10 @@ function Home() {
     ? Array.from(new Set(textbookRows.filter((row) => !row.subject || row.subject === subject).map((row) => row.grade).filter((item): item is string => !!item)))
     : []
   const textbookOptions = Array.from(new Set(textbookRows
-    .filter((row) => (!row.subject || row.subject === subject) && (!row.grade || row.grade === audience))
+    .filter((row) => (!row.subject || row.subject === subject) && (!row.grade || row.grade === audience) && (!row.volume || row.volume === volume))
     .map((row) => row.textbook_name)
     .filter((item): item is string => !!item)))
-  const selectedTextbook = textbookRows.find((row) => row.textbook_name === textbookName && (!row.subject || row.subject === subject) && (!row.grade || row.grade === audience))
+  const selectedTextbook = textbookRows.find((row) => row.textbook_name === textbookName && (!row.subject || row.subject === subject) && (!row.grade || row.grade === audience) && (!row.volume || row.volume === volume))
   const intro = blocks.find((block) => block.title === '课堂导入素材')
   const lessonBlocks = blocks.filter((block) => block.title !== '课堂导入素材')
 
@@ -496,7 +530,7 @@ function Home() {
           <div className="relative z-10 mx-auto max-w-5xl pt-12 text-white">
             <p className="mb-6 text-[10px] font-medium tracking-[0.42em] text-white/70 sm:text-xs">COUNTY-LEVEL CULTURAL HERITAGE EDUCATION</p>
             <h1 className="font-serif text-[clamp(2.8rem,7.2vw,6.4rem)] font-medium leading-[1.08] tracking-[0.01em]">以美为桥<br className="sm:hidden" />·非遗入课</h1>
-            <p className="mx-auto mt-7 max-w-xl text-base tracking-[0.18em] text-white/85 sm:text-lg">藏羌非遗美育县域活化传承实践</p>
+            <p className="mx-auto mt-7 max-w-xl text-base tracking-[0.18em] text-white/85 sm:text-lg">民族非遗美育县域活化传承实践</p>
             <a href="#workspace" className="mt-14 inline-flex flex-col items-center gap-3 text-xs tracking-[0.2em] text-white/75 transition hover:text-white">
               <span>向下探索 · 开启备课</span><ArrowDown size={18} className="animate-bob" />
             </a>
@@ -533,7 +567,8 @@ function Home() {
           </div>
 
           <div className="grid gap-8 lg:grid-cols-[minmax(300px,0.78fr)_minmax(0,1.45fr)] lg:gap-10">
-            <form onSubmit={generateLesson} className="h-fit rounded-[1.25rem] border border-border bg-card p-6 shadow-[var(--shadow-md)] sm:p-8">
+            <div className="h-fit">
+            <form onSubmit={generateLesson} className="rounded-[1.25rem] border border-border bg-card p-6 shadow-[var(--shadow-md)] sm:p-8">
               <div className="mb-8 flex items-center gap-3">
                 <span className="grid size-10 place-items-center rounded-full bg-secondary text-primary"><Feather size={18} /></span>
                 <div>
@@ -559,20 +594,51 @@ function Home() {
               ) : (
                 <p className="mb-6 text-[11px] leading-5 text-muted-foreground">选择课文名后，将显示教材与非遗的融合切入点。</p>
               )}
-              <label htmlFor="audience" className="mb-2 block text-sm font-medium">授课对象</label>
-              {gradeOptions.length ? (
-                <select id="audience" value={audience} onChange={(event) => { setAudience(event.target.value); setTextbookName('') }} className="mb-8 h-12 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-ring/20">
-                  {gradeOptions.map((item) => <option key={item} value={item}>{item}</option>)}
-                </select>
-              ) : (
-                <select id="audience" value={audience} onChange={(event) => { setAudience(event.target.value); setTextbookName('') }} className="mb-8 h-12 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-ring/20">
-                  {gradeLevels.map((item) => <option key={item} value={item}>{item}</option>)}
-                </select>
-              )}
+              <label htmlFor="audience" className="mb-2 block text-sm font-medium">授课对象（年级）</label>
+              <select id="audience" value={audience} onChange={(event) => { setAudience(event.target.value); setTextbookName('') }} className="mb-6 h-12 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-ring/20">
+                {gradeOptions.length
+                  ? gradeOptions.map((item) => <option key={item} value={item}>{item}</option>)
+                  : gradeLevels.map((item) => <option key={item} value={item}>{item}</option>)}
+              </select>
+              <label htmlFor="volume" className="mb-2 block text-sm font-medium">册次</label>
+              <select id="volume" value={volume} onChange={(event) => { setVolume(event.target.value as '上册' | '下册'); setTextbookName('') }} className="mb-6 h-12 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-ring/20">
+                <option value="上册">上册</option>
+                <option value="下册">下册</option>
+              </select>
+              <label htmlFor="goal-framework" className="mb-2 block text-sm font-medium">目标框架</label>
+              <select id="goal-framework" value={goalFramework} onChange={(event) => setGoalFramework(event.target.value as '三维目标' | '核心素养')} className="mb-8 h-12 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-ring/20">
+                <option value="三维目标">三维目标</option>
+                <option value="核心素养">学科核心素养</option>
+              </select>
               <button type="submit" disabled={loading} className="group flex min-h-12 w-full items-center justify-center gap-2 rounded-lg bg-primary px-5 py-3 text-sm font-medium text-primary-foreground shadow-sm transition duration-200 hover:-translate-y-0.5 hover:shadow-md active:translate-y-0 disabled:cursor-wait disabled:opacity-65">
                 {loading ? <><LoaderCircle size={17} className="animate-spin" />正在铺展灵感…</> : <><Sparkles size={16} />一键生成教案<ArrowUpRight size={15} className="transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" /></>}
               </button>
             </form>
+
+            {/* 素材展示区：生成教案时从 jianzhi_data 匹配的图片素材 */}
+            {matchedMaterials.length > 0 && (
+              <aside aria-label="匹配的非遗素材" className="mt-6 h-fit rounded-[1.25rem] border border-border bg-card p-6 shadow-[var(--shadow-md)] sm:p-8">
+                <div className="mb-5 flex items-center gap-3">
+                  <span className="grid size-10 place-items-center rounded-full bg-secondary text-primary"><Clipboard size={18} /></span>
+                  <div>
+                    <h3 className="font-serif text-xl">本课匹配素材</h3>
+                    <p className="mt-1 text-xs text-muted-foreground">共 {matchedMaterials.length} 条，已同步嵌入教案</p>
+                  </div>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {matchedMaterials.map((item) => (
+                    <figure key={`${item.title}-${item.image_url}`} className="overflow-hidden rounded-lg border border-border bg-background">
+                      <img src={item.image_url} alt={item.title ?? '非遗素材'} loading="lazy" className="h-36 w-full object-cover" />
+                      <figcaption className="px-3 py-2">
+                        <p className="truncate text-sm font-medium">{item.title ?? '未命名素材'}</p>
+                        {item.description ? <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">{item.description}</p> : null}
+                      </figcaption>
+                    </figure>
+                  ))}
+                </div>
+              </aside>
+            )}
+            </div>
 
             <div>
               <div role="tablist" aria-label="备课结果切换" className="mb-5 flex flex-wrap gap-2 border-b border-border pb-5">
@@ -777,25 +843,28 @@ function Home() {
                   </div>
                 ) : galleryItems.length ? (
                   <div className="animate-fade-in">
-                    <div className="mb-7 border-b border-border pb-6">
+                    <div className="mb-5 border-b border-border pb-5">
                       <p className="mb-2 text-[11px] tracking-[0.18em] text-primary">非遗素材库 · GALLERY</p>
                       <h3 className="font-serif text-3xl">剪枝拾遗 · 视觉素材</h3>
                       <p className="mt-2 text-xs text-muted-foreground">共 {galleryItems.length} 件素材 · 来自 Supabase 云端素材库</p>
                     </div>
-                    <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
-                      {galleryItems.map((item, index) => (
-                        <figure key={`${index}-${item.title ?? ''}`} className="group overflow-hidden rounded-2xl border border-border bg-background shadow-[var(--shadow-sm)] transition duration-200 hover:-translate-y-1 hover:shadow-[var(--shadow-md)]">
-                          <div className="aspect-[4/3] overflow-hidden bg-muted">
-                            {item.image_url
-                              ? <img src={item.image_url} alt={item.title || '非遗素材'} loading="lazy" className="size-full object-cover transition duration-500 group-hover:scale-[1.04]" />
-                              : <div className="grid size-full place-items-center text-xs text-muted-foreground">暂无图片</div>}
-                          </div>
-                          <figcaption className="p-5">
-                            <h4 className="font-serif text-xl leading-snug text-foreground">{item.title || '未命名素材'}</h4>
-                            <p className="mt-2.5 whitespace-pre-wrap text-sm leading-7 text-muted-foreground">{item.description || '暂无描述。'}</p>
-                          </figcaption>
-                        </figure>
-                      ))}
+                    {/* 固定高度的滚动框：一行 3 张、约两行高，超出部分上下滚动 */}
+                    <div className="h-[520px] overflow-y-auto pr-1">
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        {galleryItems.map((item, index) => (
+                          <figure key={`${index}-${item.title ?? ''}`} className="group overflow-hidden rounded-lg border border-border bg-background shadow-[var(--shadow-sm)] transition duration-200 hover:-translate-y-0.5 hover:shadow-[var(--shadow-md)]">
+                            <div className="h-28 overflow-hidden bg-muted">
+                              {item.image_url
+                                ? <img src={item.image_url} alt={item.title || '非遗素材'} loading="lazy" className="size-full object-cover transition duration-500 group-hover:scale-[1.04]" />
+                                : <div className="grid size-full place-items-center text-xs text-muted-foreground">暂无图片</div>}
+                            </div>
+                            <figcaption className="p-3">
+                              <h4 className="truncate text-sm font-medium text-foreground">{item.title || '未命名素材'}</h4>
+                              <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">{item.description || '暂无描述。'}</p>
+                            </figcaption>
+                          </figure>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 ) : (
