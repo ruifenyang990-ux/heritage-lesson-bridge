@@ -5,7 +5,6 @@ import { toast } from 'sonner'
 import qiangxiuText from '../data/羌绣.txt?raw'
 import zangzhiText from '../data/藏织.txt?raw'
 import bobasengenText from '../data/博巴森根.txt?raw'
-import yangpiText from '../data/羊皮鼓舞.txt?raw'
 import jianzhiText from '../data/剪纸.txt?raw'
 
 const projects = ['剪纸', '羌绣', '藏织', '博巴森根'] as const
@@ -608,7 +607,7 @@ function Home() {
               <label htmlFor="goal-framework" className="mb-2 block text-sm font-medium">目标框架</label>
               <select id="goal-framework" value={goalFramework} onChange={(event) => setGoalFramework(event.target.value as '三维目标' | '核心素养')} className="mb-8 h-12 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-ring/20">
                 <option value="三维目标">三维目标</option>
-                <option value="核心素养">学科核心素养</option>
+                <option value="核心素养">四维目标</option>
               </select>
               <button type="submit" disabled={loading} className="group flex min-h-12 w-full items-center justify-center gap-2 rounded-lg bg-primary px-5 py-3 text-sm font-medium text-primary-foreground shadow-sm transition duration-200 hover:-translate-y-0.5 hover:shadow-md active:translate-y-0 disabled:cursor-wait disabled:opacity-65">
                 {loading ? <><LoaderCircle size={17} className="animate-spin" />正在铺展灵感…</> : <><Sparkles size={16} />一键生成教案<ArrowUpRight size={15} className="transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" /></>}
